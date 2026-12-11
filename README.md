@@ -45,9 +45,15 @@ without burning CI minutes or trusting a runner with scanner code.
    name: Pwnkemon Security Scan
    on:
      pull_request:
+     push:
+       branches: [main]   # scans the base branch, so PRs show only what they add
    permissions:
      pull-requests: write   # so we can post the findings comment
      contents: read
+   # A new push to the PR cancels the scan of the previous commit.
+   concurrency:
+     group: pwnkemon-${{ github.ref }}
+     cancel-in-progress: true
    jobs:
      scan:
        runs-on: ubuntu-latest
@@ -69,8 +75,20 @@ That's it. On the next PR you'll get a comment like:
 >
 > [View full report →](https://pwnkemon.com/dashboard/scans/…)
 
-The build **fails** by default if any `high` or `critical` finding lands —
-configurable via `fail-on`.
+The build **fails** by default if the PR adds a `high` or `critical`
+finding — configurable via `fail-on`.
+
+### New findings only
+
+On a pull request the scan is compared with the latest Pwnkemon scan of the
+PR's base branch. The comment splits findings into **new in this PR**,
+**fixed by this PR** and **already on the base branch**, and only new (or
+worse) findings fail the build. Existing debt doesn't block every PR.
+
+This needs a completed scan of the base branch, which is what the `push:
+branches: [main]` trigger above is for. If there is none yet, every finding
+counts and the comment tells you so. Set `fail-on-scope: all` to always judge
+every finding.
 
 ## How it works (and why this isn't another wrapper Action)
 
@@ -81,6 +99,52 @@ don't pay for scanner runtime; your runner's secrets never see the
 scanner code. See the [security model](https://pwnkemon.com/security)
 for details.
 
+### On the diff, and in the Security tab
+
+Findings the PR is judged on are also **annotated on their lines** in the
+PR's "Files changed" tab: errors at or above `fail-on`, warnings below.
+GitHub shows at most 10 of each per step, most severe first; the comment
+and report have the rest. Set `annotate: false` to turn this off.
+
+The Action also writes a **SARIF** report (`pwnkemon.sarif` by default).
+Upload it and findings appear in the repository's **Security → Code
+scanning** tab, tracked across runs:
+
+```yaml
+permissions:
+  pull-requests: write
+  contents: read
+  security-events: write   # for upload-sarif
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: Pwnkemon/pwnkemon-scan@v1
+        with:
+          api-token: ${{ secrets.PWNKEMON_API_TOKEN }}
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()   # upload even when the scan failed the build
+        with:
+          sarif_file: pwnkemon.sarif
+          category: pwnkemon
+```
+
+Code scanning on private repositories needs GitHub Advanced Security.
+Findings dismissed as false positives in Pwnkemon are left out of the SARIF.
+
+### Dismissing false positives
+
+On the scan page in the Pwnkemon dashboard, **Flag false positive** on a code
+finding dismisses it for the whole repo: it is shown as a false positive in
+this and every later scan of the repo, and it no longer fails this Action. The
+PR comment lists dismissed findings separately as "not counted". **Undo FP**
+(on any scan) brings it back.
+
+A dismissal is tied to the finding's identity, not its wording: the package
+and advisory for a dependency, or the scanner rule and file for code and
+secrets (a leaked secret is tied to its commit, so dismissing one doesn't hide
+another). A finding with no such identity can only be dismissed for one scan.
+
 ## Inputs
 
 | Name | Required | Default | Description |
@@ -88,6 +152,10 @@ for details.
 | `api-token` | **yes** | — | Pwnkemon API token (`pt_action_*` kind). Store in repo secrets. |
 | `tier` | no | `standard` | `quick` (1 credit, fastest), `standard` (full LLM triage), or `deep` (10 credits, exhaustive). |
 | `fail-on` | no | `high` | Severity floor that fails the build: `critical`, `high`, `medium`, `low`, or `none`. |
+| `fail-on-scope` | no | `new` | `new`: only findings the PR adds or worsens (vs. the base branch scan) fail the build. `all`: every finding counts. |
+| `annotate` | no | `true` | Annotate the findings the PR is judged on, on their lines in "Files changed". |
+| `sarif-file` | no | `pwnkemon.sarif` | Where to write the SARIF report for `upload-sarif`. Empty to skip. |
+| `fail-on-error` | no | `true` | Fail when Pwnkemon can't produce a result (API unreachable, scan failed, timeout). `false` = warn only, so an outage never blocks merges. |
 | `comment-pr` | no | `true` | Post (or update in-place) a comment on the PR. Needs `pull-requests: write` permission. |
 | `comment-on-clean` | no | `true` | When `comment-pr: true` and the scan finds nothing, still post a "✅ no findings" comment. |
 | `wait-for-completion` | no | `true` | Block the workflow until the scan finishes. Set `false` to launch async (won't gate deploys). |
@@ -100,8 +168,11 @@ for details.
 |---|---|
 | `scan-id` | The Pwnkemon scan UUID — pass to other steps for cross-reference. |
 | `report-url` | Direct link to the full report in the Pwnkemon dashboard. |
-| `finding-count` | Total number of confirmed (post-triage) findings. |
-| `status` | Final scan status: `completed`, `failed`, `cancelled`, `timeout`, or `queued`. |
+| `finding-count` | Live findings (post-triage, excluding ones marked false positive). Unset if the scan didn't finish. |
+| `new-finding-count` | Findings the PR adds or worsens vs. the base scan (all findings when no base scan was found). |
+| `baseline-found` | `true` when a base-branch scan was found and compared against. |
+| `sarif-file` | Path of the SARIF report written. |
+| `status` | `completed`, `failed`, `cancelled`, `timeout`, `error` (API unreachable while waiting), `queued` (`wait-for-completion: false`), or `skipped` (fork PR). |
 
 ## Common configurations
 
@@ -145,14 +216,23 @@ jobs:
 The default workflow `GITHUB_TOKEN` works as long as you grant
 `pull-requests: write` — needed to post the findings comment. If you
 set `comment-pr: false`, only `contents: read` is needed.
+Uploading the SARIF report with `github/codeql-action/upload-sarif` also
+needs `security-events: write`. Line annotations need no extra permission.
 
 ## Troubleshooting
 
 - **`401 Invalid API token`** — the `PWNKEMON_API_TOKEN` secret is
   wrong, expired, or revoked. Mint a fresh one at
   <https://pwnkemon.com/dashboard/tokens>.
-- **`402 Insufficient credits`** — your plan's credit balance is too
-  low for the scan tier. Upgrade or pick a cheaper tier.
+- **`402`** — either your credit balance is too low for the scan tier
+  (top up or pick a cheaper tier), or, when minting the token, your plan
+  doesn't include the GitHub Action (Pro and up).
+- **Skipped on pull requests from forks** — GitHub doesn't give workflows
+  on fork PRs access to repository secrets, so there is no API token. The
+  Action warns and skips; the code is scanned once it lands on a branch of
+  your repository.
+- **Annotations don't appear** — only findings with a file location are
+  annotated, at most 10 errors and 10 warnings per step.
 - **`403` on the scan launch** — the GitHub App isn't installed on this
   repo. Visit <https://github.com/settings/installations>, find the
   Pwnkemon App, and add the repository.

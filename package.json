@@ -1,13 +1,14 @@
 {
   "name": "pwnkemon-scan-action",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "GitHub Action that runs a Pwnkemon code scan and reports findings on the PR.",
   "main": "dist/index.js",
   "scripts": {
     "build": "ncc build src/index.ts -o dist --source-map --license licenses.txt",
     "format": "prettier --write src/",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "tsc -p tsconfig.test.json && node --test build-test/test/"
   },
   "license": "MIT",
   "dependencies": {
@@ -18,5 +19,10 @@
     "@types/node": "^20.0.0",
     "@vercel/ncc": "^0.38.3",
     "typescript": "^5.6.0"
+  },
+  "//overrides": "@actions/core@1.11.1 and @actions/github@6 both pull @actions/http-client@2.x \u2192 undici@5.x, which carries GHSA-g9mf-h72j-4rw9 (unbounded decompression) and other advisories. No newer @actions/core exists and @actions/github@9 is ESM-only (breaks this CommonJS action), so instead of a major bump we pin the transitive undici/http-client up to patched versions across the whole tree. Floor bumped 6.27.0 \u2192 6.28.0 (2026-08-07): GHSA-8xcm-r25x-g524 (response desync via retry interceptor), GHSA-m8rv-5g2x-5cg5 (CRLF injection via blob body type) and GHSA-v3r7-h72x-cjcm (cookie attribute injection) all cover undici <=6.27.0, so the old floor sat exactly on the last vulnerable version. Bump this floor when new advisories land \u2014 a caret range alone does not protect you, the lockfile pins the resolved version.",
+  "overrides": {
+    "undici": "^6.28.0",
+    "@actions/http-client": "^3.0.2"
   }
 }

@@ -63,6 +63,43 @@ inputs:
     required: false
     default: "high"
 
+  fail-on-scope:
+    description: >
+      Which findings `fail-on` judges. `new` (default): on pull requests,
+      only findings this PR adds or makes worse, compared with the latest
+      Pwnkemon scan of the PR's base branch. Findings already on the base
+      are listed but don't fail the build. Needs a completed scan of the
+      base branch (add `push: { branches: [main] }` to the workflow); with
+      none, every finding counts and the comment says why. `all`: every
+      finding in the repo counts, as in v1.0.
+    required: false
+    default: "new"
+
+  annotate:
+    description: >
+      Put the findings this PR is judged on as annotations on their lines in
+      the PR's "Files changed" tab (errors at or above `fail-on`, warnings
+      below). GitHub shows at most 10 of each per step, most severe first.
+    required: false
+    default: "true"
+
+  sarif-file:
+    description: >
+      Path to write a SARIF 2.1.0 report to, for
+      `github/codeql-action/upload-sarif` (findings then appear in the
+      repository's Security tab). Empty to skip.
+    required: false
+    default: "pwnkemon.sarif"
+
+  fail-on-error:
+    description: >
+      Fail the build when Pwnkemon cannot produce a result (API unreachable,
+      scan failed, timeout). Set to `false` so an outage on our side never
+      blocks merges; the step then only warns. Findings still fail the build
+      per `fail-on`.
+    required: false
+    default: "true"
+
   comment-pr:
     description: >
       Post (or update) a comment on the PR with the findings table.
@@ -101,9 +138,18 @@ outputs:
   report-url:
     description: "URL of the full scan report in the Pwnkemon dashboard."
   finding-count:
-    description: "Total number of confirmed findings (post-triage)."
+    description: "Number of live findings (post-triage, excluding ones marked false positive). Unset when the scan didn't finish."
+  new-finding-count:
+    description: "Findings this PR adds or makes worse vs. the base scan (all findings when no base scan was found)."
+  baseline-found:
+    description: "`true` when a completed scan of the PR's base was found and compared against."
+  sarif-file:
+    description: "Path of the SARIF report written (unset when sarif-file is empty or the scan didn't finish)."
   status:
-    description: "Final scan status: completed, failed, or timeout."
+    description: >
+      Final status: completed, failed, cancelled, timeout, error (API
+      unreachable while waiting), queued (wait-for-completion=false), or
+      skipped (fork PR without access to secrets).
 
 runs:
   using: "node20"

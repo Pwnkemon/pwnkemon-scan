@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "outDir": "build-test", "rootDir": "." },
+  "include": ["src/report.ts", "test/**/*.ts"],
+  "exclude": ["node_modules", "dist", "build-test"]
+}
