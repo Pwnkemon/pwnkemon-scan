@@ -132,6 +132,31 @@ jobs:
 Code scanning on private repositories needs GitHub Advanced Security.
 Findings dismissed as false positives in Pwnkemon are left out of the SARIF.
 
+### AI review of the PR's changes
+
+On pull requests, Pwnkemon also reviews **the changes themselves** for
+security bugs that pattern-based scanners miss: a new route without an
+ownership check, a broken authorization rule, unsafe handling of user input.
+It reads each changed file with surrounding context and reports only issues
+on or next to the changed lines, with evidence taken from your code.
+
+AI-review findings are marked **[AI review]** in the comment, annotations and
+SARIF. For now they are **shown as warnings and never fail the build**, even
+at or above `fail-on`. The Action logs how many were held back.
+
+### Known-exploited vulnerabilities first
+
+Dependency findings carry exploit intelligence where it exists:
+
+- **Known exploited**: the CVE is on CISA's Known Exploited Vulnerabilities
+  catalog, with the date it was added and whether it has been used in
+  ransomware campaigns.
+- **EPSS**: the probability the CVE will be exploited in the next 30 days.
+
+Known-exploited findings are flagged in the comment, the annotations and the
+step log, and they sort first within their severity. Exploit intelligence
+never changes a finding's severity or the pass/fail decision.
+
 ### Dismissing false positives
 
 On the scan page in the Pwnkemon dashboard, **Flag false positive** on a code
@@ -143,7 +168,8 @@ PR comment lists dismissed findings separately as "not counted". **Undo FP**
 A dismissal is tied to the finding's identity, not its wording: the package
 and advisory for a dependency, or the scanner rule and file for code and
 secrets (a leaked secret is tied to its commit, so dismissing one doesn't hide
-another). A finding with no such identity can only be dismissed for one scan.
+another). A finding with no such identity can only be dismissed for one scan. AI-review
+findings are always dismissed for one scan only.
 
 ## Inputs
 

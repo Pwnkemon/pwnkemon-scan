@@ -26,7 +26,9 @@ import { writeFileSync } from "fs";
 
 import {
   ScanResult,
+  atFailOn,
   buildReport,
+  isKev,
   isQuiet,
   offenders,
   parseBool,
@@ -348,7 +350,8 @@ async function run(): Promise<void> {
     for (const f of [...rep.live].sort((a, b) => severityRank(b.severity) - severityRank(a.severity))) {
       const tag = rep.hasBaseline ? (introduced.has(f) ? " (new)" : " (already on base)") : "";
       const where = f.file ? ` — ${f.file}${f.line ? `:${f.line}` : ""}` : "";
-      core.info(`[${f.severity}] ${f.title}${tag}${where}`);
+      const kev = isKev(f) ? "[Known exploited] " : "";
+      core.info(`[${f.severity}] ${kev}${f.title}${tag}${where}`);
     }
     core.endGroup();
   } else {
@@ -362,6 +365,10 @@ async function run(): Promise<void> {
   }
   const bad = offenders(rep, failOn, failOnScope);
   const scopeWord = failOnScope === "new" && rep.hasBaseline ? "new " : "";
+  const aiHeld = atFailOn(rep, failOn, failOnScope).length - bad.length;
+  if (aiHeld > 0) {
+    core.warning(`${aiHeld} AI-review finding(s) at ${failOn} or above are shown for review and do not fail the build.`);
+  }
   if (bad.length > 0) {
     core.setFailed(`Pwnkemon found ${bad.length} ${scopeWord}finding(s) at ${failOn} or above. See ${reportUrl}`);
   } else {

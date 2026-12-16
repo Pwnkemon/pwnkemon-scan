@@ -38,6 +38,32 @@ export interface Finding {
   // (fp_scope "repo") for every scan of the repo. Never judged.
   fp_status?: string | null;
   fp_scope?: string | null;
+  // Exploit intel (CVE findings only; absent on older scans). `kev`: the CVE
+  // is on CISA's Known Exploited Vulnerabilities list. `epss`: exploit
+  // prediction score — probability (0..1) of exploitation in the next 30 days.
+  kev?: Kev | null;
+  // Set on findings from the AI review of a pull request's changes.
+  ai_review?: AiReview | null;
+  epss?: Epss | null;
+}
+
+export interface AiReview {
+  category: string;
+  confidence: string;
+}
+
+export interface Kev {
+  cve: string;
+  date_added?: string | null;
+  due_date?: string | null;
+  ransomware?: boolean | null;
+  name?: string | null;
+}
+
+export interface Epss {
+  cve: string;
+  score: number;
+  percentile?: number | null;
 }
 
 export interface Delta {
@@ -104,6 +130,32 @@ export function severityRank(s: string): number {
   }
 }
 
+/** True when the finding's CVE is on the CISA KEV list. */
+export function isKev(f: Finding): boolean {
+  return !!(f.kev && typeof f.kev === "object" && f.kev.cve);
+}
+
+/** The finding's AI-review info, or null when absent/malformed. */
+export function aiReviewOf(f: Finding): AiReview | null {
+  const a = f.ai_review;
+  return a && typeof a === "object" && typeof a.category === "string" && a.category ? a : null;
+}
+
+/** EPSS score in [0,1], or null when absent/malformed. */
+export function epssScore(f: Finding): number | null {
+  const s = f.epss && typeof f.epss === "object" ? f.epss.score : null;
+  return typeof s === "number" && Number.isFinite(s) && s >= 0 && s <= 1 ? s : null;
+}
+
+/** Scores at or above this are called out (matches the dashboard/report). */
+export const HIGH_EPSS = 0.1;
+
+/** "EPSS 42%" — sub-1% scores read "<1%" rather than a misleading 0%. */
+export function epssLabel(score: number): string {
+  const pct = Math.round(score * 100);
+  return `EPSS ${score > 0 && pct < 1 ? "<1" : String(pct)}%`;
+}
+
 // ─── What the PR is judged on ───────────────────────────────────────
 
 export interface Report {
@@ -142,6 +194,16 @@ export function buildReport(scan: ScanResult): Report {
  * the PR added — when a base scan was found; without one every live
  * finding counts (introduced == live). */
 export function offenders(rep: Report, failOn: FailOn, scope: FailOnScope): Finding[] {
+  return atFailOn(rep, failOn, scope).filter((f) => AI_REVIEW_BLOCKS || !aiReviewOf(f));
+}
+
+/** AI-review findings are shown (warning annotations, comment, SARIF) but
+ * don't fail the build until their false-positive rate on real PRs is
+ * known. Same rule as the GitHub App check (app/core/github_checks.py). */
+export const AI_REVIEW_BLOCKS = false;
+
+/** Findings at or above fail-on in the judged scope, AI review included. */
+export function atFailOn(rep: Report, failOn: FailOn, scope: FailOnScope): Finding[] {
   if (failOn === "none") return [];
   const judged = scope === "new" ? rep.introduced : rep.live;
   const floor = severityRank(failOn);
@@ -174,9 +236,15 @@ export function severityEmoji(s: string): string {
   }
 }
 
+/** Worst first; within a severity, known-exploited first, then by EPSS. */
 export function bySeverity(a: Finding, b: Finding): number {
   const r = severityRank(b.severity) - severityRank(a.severity);
-  return r !== 0 ? r : (a.title || "").localeCompare(b.title || "");
+  if (r !== 0) return r;
+  const k = Number(isKev(b)) - Number(isKev(a));
+  if (k !== 0) return k;
+  const e = (epssScore(b) ?? -1) - (epssScore(a) ?? -1);
+  if (e !== 0) return e;
+  return (a.title || "").localeCompare(b.title || "");
 }
 
 export function escapeCell(s: string, max = 140): string {
@@ -211,9 +279,24 @@ function rowsTable(findings: Finding[]): string[] {
     const sev = `${severityEmoji(f.severity)} ${f.severity}`;
     const note =
       f.state === "regressed" && f.previous_severity ? ` (was ${escapeCell(f.previous_severity)})` : "";
-    return `| ${sev}${note} | ${escapeCell(f.title)} | ${location(f)} |`;
+    return `| ${sev}${note} | ${exploitPrefix(f)}${escapeCell(f.title)} | ${location(f)} |`;
   });
   return ["| Severity | Finding | Location |", "|---|---|---|", ...rows];
+}
+
+/** Table-cell prefix: KEV is the strongest signal, so it is spelled out. */
+function exploitPrefix(f: Finding): string {
+  return isKev(f) ? "**Known exploited** · " : "";
+}
+
+/** "2 known exploited (CISA KEV) · 1 with high exploit likelihood" or "". */
+export function exploitLine(findings: Finding[]): string {
+  const kev = findings.filter(isKev).length;
+  const hot = findings.filter((f) => (epssScore(f) ?? 0) >= HIGH_EPSS).length;
+  const parts: string[] = [];
+  if (kev) parts.push(`🚨 **${kev} known exploited** (CISA KEV)`);
+  if (hot) parts.push(`${hot} with high exploit likelihood (EPSS ≥ ${Math.round(HIGH_EPSS * 100)}%)`);
+  return parts.join(" · ");
 }
 
 function countsLine(findings: Finding[]): string {
@@ -236,6 +319,22 @@ const REACHABILITY_NOTE: Record<string, string> = {
   unreachable: "No code path from your source reaches this package — rated for hygiene.",
 };
 
+/** "Known exploited (CISA KEV, added 2021-12-10; used in ransomware) · EPSS 97%". */
+function exploitIntel(f: Finding): string {
+  const parts: string[] = [];
+  if (isKev(f)) {
+    const k = f.kev!;
+    const extra = [
+      k.date_added ? `added ${escapeCell(String(k.date_added), 20)}` : "",
+      k.ransomware === true ? "used in ransomware campaigns" : "",
+    ].filter(Boolean);
+    parts.push(`Known exploited (CISA KEV${extra.length ? ", " + extra.join("; ") : ""})`);
+  }
+  const e = epssScore(f);
+  if (e !== null) parts.push(`${epssLabel(e)} chance of exploitation in the next 30 days`);
+  return parts.join(" · ");
+}
+
 /** One collapsible block per finding the PR is judged on: what it is, where,
  * and how to fix it — so the reviewer needn't leave the PR. */
 function findingDetails(findings: Finding[], cap: number): string[] {
@@ -249,13 +348,19 @@ function findingDetails(findings: Finding[], cap: number): string[] {
     if (pkg.length) body.push(`**Package / advisory:** ${pkg.join(" · ")}`);
     const reach = REACHABILITY_NOTE[(f.reachability || "").toLowerCase()];
     if (reach) body.push(`**Reachability:** ${reach}`);
+    const intel = exploitIntel(f);
+    if (intel) body.push(`**Exploitation:** ${intel}`);
     if (f.description) body.push("", escapeBlock(f.description));
     if (f.recommendation) body.push("", `**Fix:** ${escapeBlock(f.recommendation, 600)}`);
-    const summary = `${severityEmoji(f.severity)} ${escapeBlock(f.title, 140)}`;
+    const summary = `${severityEmoji(f.severity)} ${isKev(f) ? "<b>Known exploited</b> · " : ""}${escapeBlock(f.title, 140)}`;
     out.push(...details(summary, body));
   }
   if (sorted.length > cap) out.push(`…and ${sorted.length - cap} more in the full report.`, "");
   return out;
+}
+
+function withLine(line: string): string[] {
+  return line ? [line, ""] : [];
 }
 
 // GitHub rejects comment bodies over 65,536 characters.
@@ -282,7 +387,7 @@ export function reportMarkdown(rep: Report, reportUrl: string, detailCap = 20): 
       "",
     );
     if (rep.introduced.length) {
-      head.push(countsLine(rep.introduced), "", ...rowsTable(rep.introduced), "");
+      head.push(countsLine(rep.introduced), "", ...withLine(exploitLine(rep.introduced)), ...rowsTable(rep.introduced), "");
       sections.push(findingDetails(rep.introduced, detailCap));
     }
     if (rep.fixed.length) sections.push(details(`✅ Fixed by this PR (${rep.fixed.length})`, rowsTable(rep.fixed)));
@@ -291,7 +396,7 @@ export function reportMarkdown(rep: Report, reportUrl: string, detailCap = 20): 
   } else if (rep.live.length === 0) {
     head.push("## 🛡️ Pwnkemon Scan — no findings", "", "No security issues found in this scan.", "");
   } else {
-    head.push("## 🛡️ Pwnkemon Scan", "", countsLine(rep.live), "", ...rowsTable(rep.live), "");
+    head.push("## 🛡️ Pwnkemon Scan", "", countsLine(rep.live), "", ...withLine(exploitLine(rep.live)), ...rowsTable(rep.live), "");
     const req = rep.delta?.requested;
     if (req) {
       const name = req.ref ? "`" + escapeCell(req.ref) + "`" : "the base branch";
@@ -351,13 +456,14 @@ export function planAnnotations(rep: Report, failOn: FailOn, scope: FailOnScope)
   const out: Annotation[] = [];
   const used: Record<string, number> = { error: 0, warning: 0 };
   for (const f of [...pool].sort(bySeverity)) {
-    const level: Annotation["level"] = severityRank(f.severity) >= floor ? "error" : "warning";
+    const blocks = AI_REVIEW_BLOCKS || !aiReviewOf(f);
+    const level: Annotation["level"] = blocks && severityRank(f.severity) >= floor ? "error" : "warning";
     if (used[level] >= ANNOTATIONS_PER_LEVEL) continue;
     used[level]++;
     const fix = f.recommendation ? `\nFix: ${oneLine(f.recommendation, 300)}` : "";
     out.push({
       level,
-      title: `Pwnkemon ${f.severity}: ${oneLine(f.title, 120)}`,
+      title: `Pwnkemon ${f.severity}: ${isKev(f) ? "[Known exploited] " : ""}${aiReviewOf(f) ? "[AI review] " : ""}${oneLine(f.title, 120)}`,
       message: (oneLine(f.description || f.title, 500) + fix).trim(),
       file: f.file as string,
       startLine: f.line && f.line > 0 ? f.line : undefined,
@@ -427,7 +533,7 @@ export function toSarif(rep: Report, meta: { version: string; reportUrl: string 
         },
       });
     }
-    const text = [oneLine(f.title, 300), f.recommendation ? `Fix: ${oneLine(f.recommendation, 500)}` : ""]
+    const text = [(isKev(f) ? "[Known exploited] " : "") + oneLine(f.title, 300), f.recommendation ? `Fix: ${oneLine(f.recommendation, 500)}` : ""]
       .filter(Boolean)
       .join(" — ");
     const result: Record<string, unknown> = {
@@ -439,6 +545,19 @@ export function toSarif(rep: Report, meta: { version: string; reportUrl: string 
         severity: f.severity,
         ...(f.state ? { state: f.state } : {}),
         ...(f.reachability ? { reachability: f.reachability } : {}),
+        ...(isKev(f)
+          ? {
+              kev: true,
+              ...(f.kev!.date_added ? { kev_date_added: f.kev!.date_added } : {}),
+              ...(f.kev!.ransomware === true ? { kev_ransomware: true } : {}),
+            }
+          : {}),
+        ...(aiReviewOf(f)
+          ? { ai_review_category: aiReviewOf(f)!.category, ai_review_confidence: String(aiReviewOf(f)!.confidence) }
+          : {}),
+        ...(epssScore(f) !== null
+          ? { epss: epssScore(f), ...(typeof f.epss!.percentile === "number" ? { epss_percentile: f.epss!.percentile } : {}) }
+          : {}),
       },
       locations: [
         {
