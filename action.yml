@@ -48,9 +48,10 @@ inputs:
 
   tier:
     description: >
-      Scan depth. `quick` is fastest (1 credit); `standard` (recommended)
-      runs the full LLM triage; `deep` (10 credits) does the most thorough
-      pass. Must be one of: quick, standard, deep.
+      Triage depth. `quick` is fastest; `standard` (recommended) runs the
+      full LLM triage; `deep` does the most thorough pass. Every Action
+      scan is a code scan and costs 1 credit, whatever the tier. Must be
+      one of: quick, standard, deep.
     required: false
     default: "standard"
 

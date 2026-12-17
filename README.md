@@ -25,7 +25,7 @@ without burning CI minutes or trusting a runner with scanner code.
 | Code review (SAST) | Limited | DIY | **Included** |
 | Container scan | Add-on | DIY | **Included** |
 | Real DAST against your staging | Enterprise only | DIY | **Included on Standard+** |
-| Cost | $$$$, sales call | Engineer-hours | **From $249/mo, self-serve** |
+| Cost | $$$$, sales call | Engineer-hours | **Credit-based plans, free tier** |
 
 ## Quick start
 
@@ -176,7 +176,7 @@ findings are always dismissed for one scan only.
 | Name | Required | Default | Description |
 |---|---|---|---|
 | `api-token` | **yes** | — | Pwnkemon API token (`pt_action_*` kind). Store in repo secrets. |
-| `tier` | no | `standard` | `quick` (1 credit, fastest), `standard` (full LLM triage), or `deep` (10 credits, exhaustive). |
+| `tier` | no | `standard` | `quick` (fastest), `standard` (full LLM triage), or `deep` (most thorough). Sets triage depth only: every Action scan costs 1 credit, whatever the tier. |
 | `fail-on` | no | `high` | Severity floor that fails the build: `critical`, `high`, `medium`, `low`, or `none`. |
 | `fail-on-scope` | no | `new` | `new`: only findings the PR adds or worsens (vs. the base branch scan) fail the build. `all`: every finding counts. |
 | `annotate` | no | `true` | Annotate the findings the PR is judged on, on their lines in "Files changed". |
@@ -250,9 +250,9 @@ needs `security-events: write`. Line annotations need no extra permission.
 - **`401 Invalid API token`** — the `PWNKEMON_API_TOKEN` secret is
   wrong, expired, or revoked. Mint a fresh one at
   <https://pwnkemon.com/dashboard/tokens>.
-- **`402`** — either your credit balance is too low for the scan tier
-  (top up or pick a cheaper tier), or, when minting the token, your plan
-  doesn't include the GitHub Action (Pro and up).
+- **`402`** — either your credit balance has run out (each scan needs
+  1 credit), or, when minting the token, your plan doesn't include the
+  GitHub Action (Pro and up).
 - **Skipped on pull requests from forks** — GitHub doesn't give workflows
   on fork PRs access to repository secrets, so there is no API token. The
   Action warns and skips; the code is scanned once it lands on a branch of
@@ -268,10 +268,10 @@ needs `security-events: write`. Line annotations need no extra permission.
 
 ## Pricing & credits
 
-Each scan consumes Pwnkemon credits based on tier. Starter plan is
-$249/mo with enough credits for a small repo's PR cadence; one-off
-**Pentest Report** SKUs start at $1,999. See
-<https://pwnkemon.com/pricing> for current rates and the free tier.
+Every scan the Action launches is a code scan and costs **1 credit**,
+whatever the `tier`; the tier only sets how deep the triage goes. Plans
+come with a monthly credit grant. See <https://pwnkemon.com/pricing>
+for plans and the free tier, or email <hello@pwnkemon.com> to upgrade.
 
 ## Built solo, scanned daily
 

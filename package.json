@@ -1,6 +1,6 @@
 {
   "name": "pwnkemon-scan-action",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "GitHub Action that runs a Pwnkemon code scan and reports findings on the PR.",
   "main": "dist/index.js",
